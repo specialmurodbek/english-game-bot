@@ -1,29 +1,34 @@
-# English Game Bot — Classroom Edition
+# English Game bot — Telegram Mini App
 
-A Telegram bot for a single-phone classroom English game. The host controls the game from one private Telegram chat; classmates play together in the classroom and do not need individual bot accounts.
+Telegram ichida ishlaydigan ko‘p-ustozli AI ta’lim platformasi.
 
-## Deploy on Render
-1. Create a Render Web Service from this repository.
-2. Set environment variables: BOT_TOKEN, CLASS_PIN, WEBHOOK_SECRET.
-3. After deployment, set the Telegram webhook to:
-   https://api.telegram.org/botYOUR_TOKEN/setWebhook?url=https://YOUR-RENDER-SERVICE.onrender.com/hook&secret_token=YOUR_WEBHOOK_SECRET
-4. Open the bot, send /start, and enter the class PIN.
-5. Use /menu to open the controls.
+## Arxitektura
+- Telegram Bot: Mini App'ni ochish, xabarnomalar va taklifnomalar.
+- Telegram Mini App: mobilga mos oq dizaynli foydalanuvchi interfeysi.
+- Flask API: Telegram initData tekshiruvi, rollar, sinflar, testlar va natijalar.
+- SQLite (MVP): dastlabki prototip ma'lumotlari. Ishlab chiqarish bosqichida PostgreSQL/Supabase tavsiya qilinadi.
+- Gemini API: test savollarini JSON ko‘rinishida yaratish.
 
-## Controls
-- /add RED 10 — add 10 points to Red (also BLUE, GREEN, YELLOW)
-- /reset — reset all team scores
-- /menu — show game menu
+## Rollar
+- Teacher: profil, sinf, taklifnoma, ommaviy/maxfiy test yaratish.
+- Student: faqat ustoz taklifnomasi bilan ro‘yxatdan o‘tish, test ishlash va natijalarni ko‘rish.
 
-## 25-minute lesson plan
-- Introduction and team setup: 2 min
-- Don't Say YES or NO: 4 min
-- Mime Challenge: 5 min
-- Last Letter: 5 min
-- Fast Answer: 5 min
-- Super Final: 4 min
+## Render environment variables
+- BOT_TOKEN
+- WEBHOOK_SECRET
+- GEMINI_API_KEY
+- WEBAPP_URL (Mini App manzili)
+- DB_PATH (optional)
 
-Teams: Red, Blue, Green, Yellow (about 7–8 learners each).
+Never commit API keys or Telegram tokens.
 
-## Important
-This is an initial classroom edition. SQLite data on a free Render web service may be lost when the instance is replaced or redeployed. Add persistent storage before relying on long-term scores. Never commit the Telegram bot token.
+## Telegram setup
+1. BotFather orqali bot uchun Menu Button/Web App URL'ni Render URL'iga sozlang.
+2. Telegram webhook URL: `https://YOUR-APP.onrender.com/hook`
+3. Telegram Mini App faqat Telegram ichida haqiqiy initData bilan API'ga kira oladi.
+
+## Security
+Backend Telegram WebApp initData imzosini tekshiradi. Frontend yuborgan role yoki user ID'ga ishonilmaydi. Student invite code serverda tekshiriladi. Gemini API kaliti faqat server environment'da turadi.
+
+## Current status
+Initial Mini App UI and API foundation. Production launch still requires Telegram webhook/bot menu configuration, Gemini key, persistent database, and end-to-end tests.
