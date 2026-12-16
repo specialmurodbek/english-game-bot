@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: english-game-classroom-bot
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app
+    healthCheckPath: /
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: BOT_TOKEN
+        sync: false
+      - key: CLASS_PIN
+        sync: false
+      - key: WEBHOOK_SECRET
+        generateValue: true
