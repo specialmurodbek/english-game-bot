@@ -5,13 +5,15 @@ services:
     plan: free
     buildCommand: pip install -r requirements.txt
     startCommand: gunicorn app:app
-    healthCheckPath: /
+    healthCheckPath: /health
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.8
       - key: BOT_TOKEN
         sync: false
-      - key: CLASS_PIN
-        sync: false
       - key: WEBHOOK_SECRET
-        generateValue: true
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: WEBAPP_URL
+        sync: false
