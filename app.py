@@ -1,117 +1,214 @@
-import os, sqlite3, json, logging
-from flask import Flask, request, abort
+import os, json, sqlite3, hmac, hashlib, logging, secrets, string, time
+from urllib.parse import parse_qsl
+from flask import Flask, request, jsonify, send_from_directory, abort
 import requests
 
 logging.basicConfig(level=logging.INFO)
 app = Flask(__name__)
-TOKEN = os.getenv("BOT_TOKEN", "")
-PIN = os.getenv("CLASS_PIN", "")
-SECRET = os.getenv("WEBHOOK_SECRET", "")
-DB = os.getenv("DB_PATH", "game.db")
-API = f"https://api.telegram.org/bot{TOKEN}" if TOKEN else ""
-TEAMS = ["RED", "BLUE", "GREEN", "YELLOW"]
-ROUNDS = {
- "start": ("🎮 O‘yin boshlandi! 4 jamoaga bo‘lining: Red, Blue, Green, Yellow.", "Start"),
- "teams": ("👥 Jamoalar: 🔴 Red • 🔵 Blue • 🟢 Green • 🟡 Yellow. Har jamoada taxminan 7–8 o‘quvchi.", "Teams"),
- "quiz": ("🧠 ENGLISH QUIZ — 10 ta savol. Har to‘g‘ri javob uchun /add TEAM 10 buyrug‘i bilan ball qo‘shing.", "English Quiz"),
- "yesno": ("🚫 DON’T SAY YES OR NO — 4 daqiqa. Javob berishda YES yoki NO demang!", "Yes/No"),
- "mime": ("🎭 MIME CHALLENGE — 5 daqiqa. So‘z yoki iborani gapirmasdan ko‘rsating.", "Mime"),
- "last": ("🔤 LAST LETTER — 5 daqiqa. Oldingi so‘zning oxirgi harfi bilan yangi inglizcha so‘z ayting.", "Last Letter"),
- "fast": ("⚡ FAST ANSWER — 5 daqiqa. Savollarga imkon qadar tez va to‘g‘ri javob bering.", "Fast Answer"),
- "final": ("🏆 SUPER FINAL — 4 daqiqa. Eng kuchli jamoalar finalda bellashadi!", "Super Final"),
- "score": ("📊 Joriy hisob:", "Live Score"),
- "admin": ("🔒 ADMIN PANEL\nBall qo‘shish: /add RED 10\nHisobni nolga tushirish: /reset", "Admin")
-}
+BOT_TOKEN = os.getenv("BOT_TOKEN", "")
+WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "")
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+WEBAPP_URL = os.getenv("WEBAPP_URL", "")
+DB_PATH = os.getenv("DB_PATH", "english_game.db")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 
-def conn():
- c=sqlite3.connect(DB)
- c.execute("CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id=1), host INTEGER, unlocked INTEGER DEFAULT 0, round TEXT DEFAULT '')")
- c.execute("INSERT OR IGNORE INTO settings(id) VALUES(1)")
- c.execute("CREATE TABLE IF NOT EXISTS scores (team TEXT PRIMARY KEY, points INTEGER NOT NULL DEFAULT 0)")
- for t in TEAMS: c.execute("INSERT OR IGNORE INTO scores(team,points) VALUES(?,0)",(t,))
- c.commit()
- return c
+def db():
+    c = sqlite3.connect(DB_PATH)
+    c.row_factory = sqlite3.Row
+    c.execute("PRAGMA foreign_keys=ON")
+    c.executescript("""
+    CREATE TABLE IF NOT EXISTS users(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, telegram_id INTEGER UNIQUE NOT NULL,
+      role TEXT NOT NULL CHECK(role IN ('teacher','student')), full_name TEXT NOT NULL,
+      username TEXT, photo_url TEXT, created_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS classes(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, teacher_id INTEGER NOT NULL REFERENCES users(id),
+      name TEXT NOT NULL, created_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS invitations(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, class_id INTEGER NOT NULL REFERENCES classes(id),
+      code TEXT UNIQUE NOT NULL, active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS class_members(
+      class_id INTEGER NOT NULL REFERENCES classes(id), student_id INTEGER NOT NULL REFERENCES users(id),
+      joined_at INTEGER NOT NULL, PRIMARY KEY(class_id,student_id));
+    CREATE TABLE IF NOT EXISTS tests(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, teacher_id INTEGER NOT NULL REFERENCES users(id),
+      class_id INTEGER REFERENCES classes(id), title TEXT NOT NULL, subject TEXT NOT NULL,
+      visibility TEXT NOT NULL CHECK(visibility IN ('public','private')),
+      questions TEXT NOT NULL, created_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS attempts(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, test_id INTEGER NOT NULL REFERENCES tests(id),
+      student_id INTEGER NOT NULL REFERENCES users(id), score INTEGER NOT NULL,
+      total INTEGER NOT NULL, answers TEXT NOT NULL, completed_at INTEGER NOT NULL);
+    """)
+    c.commit()
+    return c
 
-def get_settings():
- c=conn(); row=c.execute("SELECT host,unlocked,round FROM settings WHERE id=1").fetchone(); c.close()
- return {"host":row[0],"unlocked":row[1],"round":row[2]}
+def telegram_user():
+    raw = request.headers.get("X-Telegram-Init-Data", "")
+    if not raw or not BOT_TOKEN:
+        return None
+    try:
+        values = dict(parse_qsl(raw, keep_blank_values=True))
+        received = values.pop("hash", "")
+        auth_date = int(values.get("auth_date", "0"))
+        if not received or abs(int(time.time()) - auth_date) > 86400:
+            return None
+        data_check = "\n".join(f"{k}={v}" for k,v in sorted(values.items()))
+        secret = hmac.new(b"WebAppData", BOT_TOKEN.encode(), hashlib.sha256).digest()
+        expected = hmac.new(secret, data_check.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expected, received):
+            return None
+        user = json.loads(values.get("user", "{}"))
+        if not user.get("id"):
+            return None
+        return user
+    except Exception:
+        logging.exception("Telegram initData validation failed")
+        return None
 
-def set_settings(host=None, unlocked=None, round_name=None):
- s=get_settings(); c=conn()
- c.execute("UPDATE settings SET host=?,unlocked=?,round=? WHERE id=1",(s["host"] if host is None else host,s["unlocked"] if unlocked is None else unlocked,s["round"] if round_name is None else round_name))
- c.commit(); c.close()
+def require_user():
+    tg = telegram_user()
+    if not tg:
+        return None, (jsonify(error="Telegram orqali oching yoki sessiya tasdiqlanmadi."), 401)
+    c = db()
+    row = c.execute("SELECT * FROM users WHERE telegram_id=?", (tg["id"],)).fetchone()
+    c.close()
+    return (dict(row) if row else None), None
 
-def api(method, payload):
- if not API: return {}
- r=requests.post(API+"/"+method,json=payload,timeout=15); r.raise_for_status(); return r.json()
-
-def send(chat,text,keyboard=None):
- p={"chat_id":chat,"text":text}
- if keyboard: p["reply_markup"]={"inline_keyboard":keyboard}
- api("sendMessage",p)
-
-def keyboard():
- return [
-  [{"text":"🎮 Start Game","callback_data":"start"},{"text":"👥 Teams","callback_data":"teams"}],
-  [{"text":"🧠 English Quiz","callback_data":"quiz"},{"text":"🚫 Yes / No","callback_data":"yesno"}],
-  [{"text":"🎭 Mime Challenge","callback_data":"mime"},{"text":"🔤 Last Letter","callback_data":"last"}],
-  [{"text":"⚡ Fast Answer","callback_data":"fast"},{"text":"🏆 Super Final","callback_data":"final"}],
-  [{"text":"📊 Live Score","callback_data":"score"},{"text":"🔒 Admin Panel","callback_data":"admin"}]
- ]
-
-def score_text():
- c=conn(); rows=c.execute("SELECT team,points FROM scores ORDER BY points DESC").fetchall(); c.close()
- icons={"RED":"🔴","BLUE":"🔵","GREEN":"🟢","YELLOW":"🟡"}
- return "📊 LIVE SCORE\n"+"\n".join(f"{icons[t]} {t.title()}: {p} ball" for t,p in rows)
+def fail(message, status=400):
+    return jsonify(error=message), status
 
 @app.get("/")
-def health(): return "English Game Bot is running."
+def index():
+    return send_from_directory("webapp", "index.html")
+
+@app.get("/health")
+def health():
+    return jsonify(status="ok", app="English Game bot", version="miniapp-mvp")
+
+@app.get("/api/me")
+def me():
+    user, error = require_user()
+    if error: return error
+    if not user: return fail("Profil topilmadi", 404)
+    return jsonify(user={"name":user["full_name"],"username":("@"+user["username"].lstrip("@")) if user["username"] else "",
+                         "role":user["role"],"photo_url":user["photo_url"]})
+
+@app.post("/api/profile")
+def save_profile():
+    tg = telegram_user()
+    if not tg: return fail("Telegram sessiyasi tasdiqlanmadi.", 401)
+    data = request.get_json(silent=True) or {}
+    role, name = data.get("role"), str(data.get("name","")).strip()[:80]
+    username = str(data.get("username") or tg.get("username") or "").strip().lstrip("@")[:40]
+    if role not in ("teacher","student") or not name: return fail("Rol yoki ism noto‘g‘ri.")
+    c = db()
+    existing = c.execute("SELECT id,role FROM users WHERE telegram_id=?", (tg["id"],)).fetchone()
+    if existing and existing["role"] != role:
+        c.close(); return fail("Profil roli oldin tanlangan. O‘zgartirish uchun administratorga murojaat qiling.", 403)
+    if role == "student":
+        code = str(data.get("invite_code","")).strip().upper()
+        inv = c.execute("SELECT i.class_id FROM invitations i WHERE i.code=? AND i.active=1", (code,)).fetchone()
+        if not inv: c.close(); return fail("Taklifnoma kodi noto‘g‘ri yoki faol emas.", 403)
+    c.execute("""INSERT INTO users(telegram_id,role,full_name,username,photo_url,created_at)
+      VALUES(?,?,?,?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET full_name=excluded.full_name,username=excluded.username""",
+      (tg["id"],role,name,username,tg.get("photo_url"),int(time.time())))
+    uid=c.execute("SELECT id FROM users WHERE telegram_id=?", (tg["id"],)).fetchone()["id"]
+    if role == "student":
+        c.execute("INSERT OR IGNORE INTO class_members(class_id,student_id,joined_at) VALUES(?,?,?)",
+                  (inv["class_id"],uid,int(time.time())))
+    c.commit()
+    row=c.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+    c.close()
+    return jsonify(user={"name":row["full_name"],"username":("@"+row["username"]) if row["username"] else "",
+                         "role":row["role"],"photo_url":row["photo_url"]})
+
+@app.post("/api/invites")
+def create_invite():
+    user,error=require_user()
+    if error:return error
+    if not user or user["role"]!="teacher":return fail("Faqat ustoz taklifnoma yaratishi mumkin.",403)
+    name=str((request.get_json(silent=True) or {}).get("class_name","")).strip()[:80]
+    if not name:return fail("Sinf nomini kiriting.")
+    c=db()
+    c.execute("INSERT INTO classes(teacher_id,name,created_at) VALUES(?,?,?)",(user["id"],name,int(time.time())))
+    cid=c.execute("SELECT last_insert_rowid()").fetchone()[0]
+    alphabet="ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    code="EG-"+''.join(secrets.choice(alphabet) for _ in range(6))
+    c.execute("INSERT INTO invitations(class_id,code,created_at) VALUES(?,?,?)",(cid,code,int(time.time())))
+    c.commit();c.close()
+    return jsonify(code=code,class_name=name)
+
+def gemini_questions(subject,prompt,count,level):
+    if not GEMINI_API_KEY: raise RuntimeError("Gemini API kaliti Render Environment'da sozlanmagan.")
+    instruction = f"""Create exactly {count} multiple-choice quiz questions for subject {subject}, topic {prompt}, level {level}.
+Return ONLY valid JSON: {{\"title\":\"short title\",\"questions\":[{{\"question\":\"...\",\"options\":[\"A\",\"B\",\"C\",\"D\"],\"answer\":0,\"explanation\":\"...\"}}]}}.
+The answer field is zero-based integer 0-3. Questions and options should use the language appropriate to the subject/topic."""
+    url=f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
+    response=requests.post(url,params={"key":GEMINI_API_KEY},json={"contents":[{"parts":[{"text":instruction}]}],"generationConfig":{"responseMimeType":"application/json","temperature":0.35}},timeout=60)
+    response.raise_for_status()
+    raw=response.json()["candidates"][0]["content"]["parts"][0]["text"]
+    result=json.loads(raw)
+    questions=result.get("questions",[])
+    if len(questions)!=count: raise ValueError("Gemini kutilgan savollar sonini qaytarmadi. Qayta urinib ko‘ring.")
+    for q in questions:
+        if not isinstance(q.get("question"),str) or len(q.get("options",[]))!=4 or q.get("answer") not in (0,1,2,3):
+            raise ValueError("Gemini noto‘g‘ri savol formatini qaytardi.")
+    return result
+
+@app.post("/api/generate")
+def generate():
+    user,error=require_user()
+    if error:return error
+    if not user or user["role"]!="teacher":return fail("Testni faqat ustoz yarata oladi.",403)
+    data=request.get_json(silent=True) or {}
+    subject=str(data.get("subject","English"))[:50]
+    prompt=str(data.get("prompt","")).strip()[:1000]
+    count=data.get("count",10)
+    level=str(data.get("level","B1"))[:10]
+    visibility=data.get("visibility","private")
+    if not prompt:return fail("Mavzuni kiriting.")
+    if not isinstance(count,int) or count not in (5,10,15,20,30):return fail("Savollar soni noto‘g‘ri.")
+    if visibility not in ("public","private"):return fail("Test turi noto‘g‘ri.")
+    try:
+        generated=gemini_questions(subject,prompt,count,level)
+        c=db()
+        c.execute("INSERT INTO tests(teacher_id,title,subject,visibility,questions,created_at) VALUES(?,?,?,?,?,?)",
+          (user["id"],generated.get("title",prompt)[:120],subject,visibility,json.dumps(generated["questions"],ensure_ascii=False),int(time.time())))
+        test_id=c.execute("SELECT last_insert_rowid()").fetchone()[0]
+        c.commit();c.close()
+        return jsonify(test={"id":test_id,"title":generated.get("title",prompt),"visibility":visibility,"questions":generated["questions"]})
+    except requests.RequestException:
+        logging.exception("Gemini request failed")
+        return fail("Gemini xizmatiga ulanib bo‘lmadi. Keyinroq urinib ko‘ring.",502)
+    except Exception as e:
+        logging.exception("Test generation failed")
+        return fail(str(e)[:250],500)
+
+@app.get("/api/tests")
+def list_tests():
+    user,error=require_user()
+    if error:return error
+    c=db()
+    rows=c.execute("""SELECT id,title,subject,visibility,created_at FROM tests
+      WHERE visibility='public' OR teacher_id=? ORDER BY id DESC LIMIT 100""",(user["id"],)).fetchall()
+    c.close()
+    return jsonify(tests=[dict(r) for r in rows])
 
 @app.post("/hook")
 def webhook():
- if not SECRET or request.headers.get("X-Telegram-Bot-Api-Secret-Token") != SECRET: abort(403)
- update=request.get_json(silent=True) or {}
- msg=update.get("message")
- if msg:
-  chat=msg["chat"]["id"]; uid=msg["from"]["id"]; txt=msg.get("text","").strip()
-  if msg["chat"].get("type") != "private":
-   send(chat,"O‘yin faqat boshlovchining shaxsiy bot chatida boshqariladi."); return "ok"
-  s=get_settings()
-  if txt=="/start":
-   send(chat,"👋 English Game Bot — Classroom Edition\nSinf PIN-kodini kiriting. Botni faqat boshlovchi boshqaradi."); return "ok"
-  if not s["unlocked"]:
-   if PIN and txt==PIN:
-    set_settings(host=uid,unlocked=1)
-    send(chat,"✅ PIN to‘g‘ri! Siz boshlovchisiz. O‘yinni boshqarish uchun menyu:",keyboard())
-   else: send(chat,"⛔ PIN noto‘g‘ri. Qayta urinib ko‘ring.")
-   return "ok"
-  if uid!=s["host"]:
-   send(chat,"⛔ Bu botni faqat boshlovchi boshqaradi."); return "ok"
-  if txt=="/menu": send(chat,"🎮 Bosh menyu",keyboard())
-  elif txt.lower().startswith("/add "):
-   parts=txt.split()
-   if len(parts)!=3 or parts[1].upper() not in TEAMS:
-    send(chat,"Format: /add RED 10"); return "ok"
-   try: points=int(parts[2])
-   except ValueError: send(chat,"Ball butun son bo‘lishi kerak."); return "ok"
-   if not -100<=points<=1000: send(chat,"Ball -100 dan 1000 gacha bo‘lishi kerak."); return "ok"
-   c=conn(); c.execute("UPDATE scores SET points=MAX(0,points+?) WHERE team=?",(points,parts[1].upper())); c.commit(); c.close()
-   send(chat,score_text(),keyboard())
-  elif txt=="/reset":
-   c=conn(); c.execute("UPDATE scores SET points=0"); c.commit(); c.close()
-   send(chat,"♻️ Barcha jamoalar ballari nolga tushirildi.",keyboard())
-  else: send(chat,"Menyudan bo‘lim tanlang yoki /menu yozing.",keyboard())
- query=update.get("callback_query")
- if query:
-  uid=query["from"]["id"]; chat=query["message"]["chat"]["id"]; data=query.get("data","")
-  s=get_settings()
-  if uid!=s["host"] or not s["unlocked"]:
-   api("answerCallbackQuery",{"callback_query_id":query["id"],"text":"Faqat boshlovchi boshqaradi."}); return "ok"
-  if data=="score": send(chat,score_text(),keyboard())
-  elif data in ROUNDS:
-   message,name=ROUNDS[data]; set_settings(round_name=name); send(chat,message,keyboard())
-  api("answerCallbackQuery",{"callback_query_id":query["id"]})
- return "ok"
+    if not WEBHOOK_SECRET or request.headers.get("X-Telegram-Bot-Api-Secret-Token") != WEBHOOK_SECRET:
+        abort(403)
+    update=request.get_json(silent=True) or {}
+    msg=update.get("message") or {}
+    txt=(msg.get("text") or "").strip()
+    chat=msg.get("chat",{}).get("id")
+    if chat and txt=="/start" and BOT_TOKEN and WEBAPP_URL:
+        payload={"chat_id":chat,"text":"🎓 English Game bot — AI ta’lim platformasi. Ilovani ochish uchun tugmani bosing.",
+          "reply_markup":{"inline_keyboard":[[{"text":"🚀 Ilovani ochish","web_app":{"url":WEBAPP_URL}}]]}}
+        try: requests.post(f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",json=payload,timeout=15)
+        except Exception: logging.exception("Telegram sendMessage failed")
+    return "ok"
 
 if __name__=="__main__":
- app.run(host="0.0.0.0",port=int(os.getenv("PORT","10000")))
+    app.run(host="0.0.0.0",port=int(os.getenv("PORT","10000")))
