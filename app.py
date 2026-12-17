@@ -185,6 +185,27 @@ def generate():
         logging.exception("Test generation failed")
         return fail(str(e)[:250],500)
 
+@app.post("/api/manual-tests")
+def manual_test():
+    user,error=require_user()
+    if error:return error
+    if not user or user["role"]!="teacher":return fail("Testni faqat ustoz yarata oladi.",403)
+    data=request.get_json(silent=True) or {}
+    title=str(data.get("title","")).strip()[:120]
+    subject=str(data.get("subject","English")).strip()[:50]
+    visibility=data.get("visibility","private")
+    questions=data.get("questions",[])
+    if not title:return fail("Test nomini kiriting.")
+    if visibility not in ("public","private"):return fail("Test turi noto‘g‘ri.")
+    if not isinstance(questions,list) or not 1<=len(questions)<=50:return fail("1 dan 50 tagacha savol kiriting.")
+    for q in questions:
+        if not isinstance(q,dict) or not str(q.get("question","")).strip() or not isinstance(q.get("options"),list) or len(q["options"])!=4 or not all(str(x).strip() for x in q["options"]) or q.get("answer") not in (0,1,2,3):
+            return fail("Har bir savolda savol matni, 4 ta javob va to‘g‘ri javob bo‘lishi kerak.")
+    c=db()
+    c.execute("INSERT INTO tests(teacher_id,title,subject,visibility,questions,created_at) VALUES(?,?,?,?,?,?)",(user["id"],title,subject,visibility,json.dumps(questions,ensure_ascii=False),int(time.time())))
+    test_id=c.execute("SELECT last_insert_rowid()").fetchone()[0]
+    c.commit();c.close()
+    return jsonify(test={"id":test_id,"title":title,"subject":subject,"visibility":visibility,"questions":questions})
 @app.get("/api/tests")
 def list_tests():
     user,error=require_user()
