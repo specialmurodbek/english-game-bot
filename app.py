@@ -7,10 +7,8 @@ logging.basicConfig(level=logging.INFO)
 app = Flask(__name__)
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "")
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 WEBAPP_URL = os.getenv("WEBAPP_URL", "")
 DB_PATH = os.getenv("DB_PATH", "english_game.db")
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 
 def db():
     c = sqlite3.connect(DB_PATH)
@@ -138,65 +136,6 @@ def create_invite():
     c.execute("INSERT INTO invitations(class_id,code,created_at) VALUES(?,?,?)",(cid,code,int(time.time())))
     c.commit();c.close()
     return jsonify(code=code,class_name=name)
-
-def gemini_questions(subject,prompt,count,level):
-    if not GEMINI_API_KEY: raise RuntimeError("GEMINI_API_KEY topilmadi. Render → Environment bo‘limida kalit borligini tekshiring.")
-    instruction = f"""Create exactly {count} multiple-choice quiz questions for subject {subject}, topic {prompt}, level {level}.
-Return ONLY valid JSON: {{"title":"short title","questions":[{{"question":"...","options":["A","B","C","D"],"answer":0,"explanation":"..."}}]}}.
-The answer field is zero-based integer 0-3. Use clear, age-appropriate language and avoid ambiguous questions."""
-    models=[]
-    for m in (GEMINI_MODEL,"gemini-2.5-flash","gemini-2.0-flash"):
-        if m and m not in models: models.append(m)
-    errors=[]
-    for model in models:
-        url=f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-        try:
-            response=requests.post(url,params={"key":GEMINI_API_KEY},json={"contents":[{"parts":[{"text":instruction}]}],"generationConfig":{"responseMimeType":"application/json","temperature":0.25}},timeout=45)
-            if not response.ok:
-                errors.append(f"{model}: HTTP {response.status_code} — {response.text[:180]}")
-                continue
-            payload=response.json()
-            raw=payload["candidates"][0]["content"]["parts"][0]["text"].strip()
-            if raw.startswith("```"): raw=raw.split("\n",1)[1].rsplit("```",1)[0].strip()
-            result=json.loads(raw)
-            questions=result.get("questions",[])
-            if len(questions)!=count: raise ValueError(f"Gemini {len(questions)} ta savol qaytardi, {count} ta so‘ralgan edi.")
-            for q in questions:
-                if not isinstance(q.get("question"),str) or len(q.get("options",[]))!=4 or q.get("answer") not in (0,1,2,3):
-                    raise ValueError("Gemini savollarni noto‘g‘ri formatda qaytardi.")
-            return result
-        except (requests.RequestException,KeyError,ValueError,json.JSONDecodeError) as e:
-            errors.append(f"{model}: {str(e)[:180]}")
-    raise RuntimeError("Gemini ishlamadi. "+(" | ".join(errors)[:650] or "API xatosi."))
-
-@app.post("/api/generate")
-def generate():
-    user,error=require_user()
-    if error:return error
-    if not user or user["role"]!="teacher":return fail("Testni faqat ustoz yarata oladi.",403)
-    data=request.get_json(silent=True) or {}
-    subject=str(data.get("subject","English"))[:50]
-    prompt=str(data.get("prompt","")).strip()[:1000]
-    count=data.get("count",10)
-    level=str(data.get("level","B1"))[:10]
-    visibility=data.get("visibility","private")
-    if not prompt:return fail("Mavzuni kiriting.")
-    if not isinstance(count,int) or count not in (5,10,15,20,30):return fail("Savollar soni noto‘g‘ri.")
-    if visibility not in ("public","private"):return fail("Test turi noto‘g‘ri.")
-    try:
-        generated=gemini_questions(subject,prompt,count,level)
-        c=db()
-        c.execute("INSERT INTO tests(teacher_id,title,subject,visibility,questions,created_at) VALUES(?,?,?,?,?,?)",
-          (user["id"],generated.get("title",prompt)[:120],subject,visibility,json.dumps(generated["questions"],ensure_ascii=False),int(time.time())))
-        test_id=c.execute("SELECT last_insert_rowid()").fetchone()[0]
-        c.commit();c.close()
-        return jsonify(test={"id":test_id,"title":generated.get("title",prompt),"visibility":visibility,"questions":generated["questions"]})
-    except requests.RequestException:
-        logging.exception("Gemini request failed")
-        return fail("Gemini xizmatiga ulanib bo‘lmadi. Keyinroq urinib ko‘ring.",502)
-    except Exception as e:
-        logging.exception("Test generation failed")
-        return fail(str(e)[:250],500)
 
 @app.post("/api/manual-tests")
 def manual_test():
