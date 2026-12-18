@@ -140,21 +140,34 @@ def create_invite():
     return jsonify(code=code,class_name=name)
 
 def gemini_questions(subject,prompt,count,level):
-    if not GEMINI_API_KEY: raise RuntimeError("Gemini API kaliti Render Environment'da sozlanmagan.")
+    if not GEMINI_API_KEY: raise RuntimeError("GEMINI_API_KEY topilmadi. Render → Environment bo‘limida kalit borligini tekshiring.")
     instruction = f"""Create exactly {count} multiple-choice quiz questions for subject {subject}, topic {prompt}, level {level}.
-Return ONLY valid JSON: {{\"title\":\"short title\",\"questions\":[{{\"question\":\"...\",\"options\":[\"A\",\"B\",\"C\",\"D\"],\"answer\":0,\"explanation\":\"...\"}}]}}.
-The answer field is zero-based integer 0-3. Questions and options should use the language appropriate to the subject/topic."""
-    url=f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
-    response=requests.post(url,params={"key":GEMINI_API_KEY},json={"contents":[{"parts":[{"text":instruction}]}],"generationConfig":{"responseMimeType":"application/json","temperature":0.35}},timeout=60)
-    response.raise_for_status()
-    raw=response.json()["candidates"][0]["content"]["parts"][0]["text"]
-    result=json.loads(raw)
-    questions=result.get("questions",[])
-    if len(questions)!=count: raise ValueError("Gemini kutilgan savollar sonini qaytarmadi. Qayta urinib ko‘ring.")
-    for q in questions:
-        if not isinstance(q.get("question"),str) or len(q.get("options",[]))!=4 or q.get("answer") not in (0,1,2,3):
-            raise ValueError("Gemini noto‘g‘ri savol formatini qaytardi.")
-    return result
+Return ONLY valid JSON: {{"title":"short title","questions":[{{"question":"...","options":["A","B","C","D"],"answer":0,"explanation":"..."}}]}}.
+The answer field is zero-based integer 0-3. Use clear, age-appropriate language and avoid ambiguous questions."""
+    models=[]
+    for m in (GEMINI_MODEL,"gemini-2.5-flash","gemini-2.0-flash"):
+        if m and m not in models: models.append(m)
+    errors=[]
+    for model in models:
+        url=f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        try:
+            response=requests.post(url,params={"key":GEMINI_API_KEY},json={"contents":[{"parts":[{"text":instruction}]}],"generationConfig":{"responseMimeType":"application/json","temperature":0.25}},timeout=45)
+            if not response.ok:
+                errors.append(f"{model}: HTTP {response.status_code} — {response.text[:180]}")
+                continue
+            payload=response.json()
+            raw=payload["candidates"][0]["content"]["parts"][0]["text"].strip()
+            if raw.startswith("```"): raw=raw.split("\n",1)[1].rsplit("```",1)[0].strip()
+            result=json.loads(raw)
+            questions=result.get("questions",[])
+            if len(questions)!=count: raise ValueError(f"Gemini {len(questions)} ta savol qaytardi, {count} ta so‘ralgan edi.")
+            for q in questions:
+                if not isinstance(q.get("question"),str) or len(q.get("options",[]))!=4 or q.get("answer") not in (0,1,2,3):
+                    raise ValueError("Gemini savollarni noto‘g‘ri formatda qaytardi.")
+            return result
+        except (requests.RequestException,KeyError,ValueError,json.JSONDecodeError) as e:
+            errors.append(f"{model}: {str(e)[:180]}")
+    raise RuntimeError("Gemini ishlamadi. "+(" | ".join(errors)[:650] or "API xatosi."))
 
 @app.post("/api/generate")
 def generate():
