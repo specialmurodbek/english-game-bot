@@ -13,7 +13,5 @@ services:
         sync: false
       - key: WEBHOOK_SECRET
         sync: false
-      - key: GEMINI_API_KEY
-        sync: false
       - key: WEBAPP_URL
         sync: false
