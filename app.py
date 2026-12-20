@@ -98,7 +98,7 @@ def me():
     if error: return error
     if not user: return fail("Profil topilmadi", 404)
     return jsonify(user={"name":user["full_name"],"username":("@"+user["username"].lstrip("@")) if user["username"] else "",
-                         "role":user["role"],"photo_url":user["photo_url"]})
+                         "role":user["role"],"photo_url":user["photo_url"],"bio":user.get("bio",""),"level":user.get("english_level","B1 — Intermediate")})
 
 @app.post("/api/profile")
 def save_profile():
@@ -127,7 +127,7 @@ def save_profile():
     row=c.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
     c.close()
     return jsonify(user={"name":row["full_name"],"username":("@"+row["username"]) if row["username"] else "",
-                         "role":row["role"],"photo_url":row["photo_url"]})
+                         "role":row["role"],"photo_url":row["photo_url"],"bio":row["bio"],"level":row["english_level"]})
 
 
 @app.post("/api/profile/update")
