@@ -6,6 +6,8 @@ import requests
 logging.basicConfig(level=logging.INFO)
 app = Flask(__name__)
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
 WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "")
 WEBAPP_URL = os.getenv("WEBAPP_URL", "")
 DB_PATH = os.getenv("DB_PATH", "english_game.db")
@@ -38,6 +40,12 @@ def db():
       student_id INTEGER NOT NULL REFERENCES users(id), score INTEGER NOT NULL,
       total INTEGER NOT NULL, answers TEXT NOT NULL, completed_at INTEGER NOT NULL);
     """)
+    c.execute("""CREATE TABLE IF NOT EXISTS support_requests(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id),
+      category TEXT NOT NULL, message TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'new', created_at INTEGER NOT NULL)""")
+    columns={r["name"] for r in c.execute("PRAGMA table_info(users)").fetchall()}
+    if "bio" not in columns: c.execute("ALTER TABLE users ADD COLUMN bio TEXT NOT NULL DEFAULT ''")
+    if "english_level" not in columns: c.execute("ALTER TABLE users ADD COLUMN english_level TEXT NOT NULL DEFAULT 'B1 — Intermediate'")
     c.commit()
     return c
 
