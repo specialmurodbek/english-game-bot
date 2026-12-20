@@ -126,11 +126,23 @@ window.chooseRole=function(r){
  }catch(e){console.error('Role selection error',e);toast('Rolni tanlashda xatolik. Sahifani qayta oching.')}
 };
 // Role cards use their single inline action; avoid duplicate tap handlers.
-async function api(path,body){let res=await fetch('/api/'+path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json','X-Telegram-Init-Data':tg?.initData||''},body:body?JSON.stringify(body):undefined});let data=await res.json();if(!res.ok)throw new Error(data.error||'Xatolik yuz berdi');return data}
+async function api(path,body){
+ if(!tg?.initData){
+  let savedUser=null,savedTests=[];try{savedUser=JSON.parse(localStorage.getItem('eg-demo-user')||'null');savedTests=JSON.parse(localStorage.getItem('eg-demo-tests')||'[]')}catch(e){}
+  if(path==='profile'){const u={name:body.name,username:body.username?'@'+body.username.replace(/^@/,''):'',role:body.role,photo_url:''};localStorage.setItem('eg-demo-user',JSON.stringify(u));return {user:u}}
+  if(path==='me'){if(savedUser)return {user:savedUser};throw new Error('Profil topilmadi')}
+  if(path==='manual-tests'){const t={id:Date.now(),title:body.title,subject:'English',visibility:body.visibility,questions:body.questions};savedTests.unshift(t);localStorage.setItem('eg-demo-tests',JSON.stringify(savedTests));return {test:t}}
+  if(path==='tests')return {tests:savedTests};
+  if(path==='invites')return {code:'EG-DEMO',class_name:body.class_name};
+ }
+ let res;try{res=await fetch('/api/'+path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json','X-Telegram-Init-Data':tg?.initData||''},body:body?JSON.stringify(body):undefined})}catch(e){throw new Error('Serverga ulanib bo‘lmadi. Internetni tekshiring.')}
+ const raw=await res.text();let data={};try{data=raw?JSON.parse(raw):{}}catch(e){throw new Error('Server javobi noto‘g‘ri ('+res.status+'). Birozdan keyin qayta urinib ko‘ring.')}
+ if(!res.ok)throw new Error(data.error||('Server xatosi: '+res.status));return data
+}
 async function finishProfile(r){try{let name=document.getElementById(r+'Name').value.trim()||[tg?.initDataUnsafe?.user?.first_name,tg?.initDataUnsafe?.user?.last_name].filter(Boolean).join(' '),username=tg?.initDataUnsafe?.user?.username||'';if(!name) return toast('Ismingizni kiriting');let data=await api('profile',{role:r,name,username,invite_code:r==='student'?document.getElementById('invite').value.trim():''});user=data.user;role=r;enter()}catch(e){toast(e.message)}}
 function enter(){document.getElementById('nav').classList.remove('hidden');document.getElementById('hello').textContent='Salom, '+(user?.name||'foydalanuvchi')+'!';document.getElementById('roleLabel').textContent=role==='teacher'?'USTOZ PANELI':'O‘QUVCHI PANELI';document.getElementById('homeSub').textContent=role==='teacher'?'Bugun yangi test va sinflaringizni boshqaring.':'Bugun bilimingizni sinab ko‘ring.';document.getElementById('profileName').textContent=user?.name||'';document.getElementById('profileHandle').textContent=user?.username||'';document.getElementById('profileRole').textContent=role==='teacher'?'Ustoz':'O‘quvchi';let pic=user?.photo_url||'';if(pic){document.getElementById('avatar').innerHTML='<img src="'+pic+'" style="width:100%;height:100%;border-radius:50%;object-fit:cover">';document.getElementById('profileAvatar').innerHTML='<img src="'+pic+'" style="width:100%;height:100%;border-radius:50%;object-fit:cover">'}else{document.getElementById('avatar').textContent=(user?.name||'E')[0].toUpperCase();document.getElementById('profileAvatar').textContent=(user?.name||'E')[0].toUpperCase()}show('home');}
 function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function renderTests(){document.getElementById('myTests').innerHTML=tests.length?tests.map(t=>'<div class="test"><div><b>'+esc(t.title)+'</b><p>'+t.questions.length+' savol · '+esc(t.visibility)+'</p></div><span class="pill">Tayyor</span></div>').join(''):'<p class="muted">Hozircha testlar yo‘q.</p>'}
 async function createInvite(){let n=document.getElementById('className').value.trim();if(!n)return toast('Sinf nomini kiriting');try{let d=await api('invites',{class_name:n});document.getElementById('inviteResult').innerHTML='<p><b>Taklifnoma kodi: '+esc(d.code)+'</b></p><button class="secondary" onclick="navigator.clipboard.writeText(\''+esc(d.code)+'\');toast(\'Nusxalandi\')">Nusxalash</button>'}catch(e){toast(e.message)}}
-(async()=>{if(!tg?.initData){toast('Mini App Telegram ichida ochilganda to‘liq ishlaydi');return}try{let d=await api('me');if(d.user){user=d.user;role=user.role;enter()}}catch(e){if(e.message!=='Profil topilmadi')toast(e.message)}})();
+(async()=>{try{let d=await api('me');if(d.user){user=d.user;role=user.role;enter() }else if(!tg?.initData){toast('Brauzer demo rejimi: testlar shu qurilmada saqlanadi')}}catch(e){if(e.message==='Profil topilmadi'){if(!tg?.initData)toast('Demo rejim: rolni tanlab boshlang')}else toast(e.message)}})();
 </script></body></html>
