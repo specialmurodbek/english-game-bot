@@ -163,6 +163,51 @@ def create_support_request():
     c.commit();c.close()
     return jsonify(ok=True,ticket_id="EG-"+str(ticket_id).zfill(6))
 
+
+@app.post("/api/ai-generate")
+def ai_generate():
+    user,error=require_user()
+    if error:return error
+    if not user or user["role"]!="teacher":return fail("Gemini orqali testni faqat ustoz yaratishi mumkin.",403)
+    if not GEMINI_API_KEY:return fail("Gemini API kaliti Render’da sozlanmagan.",503)
+    data=request.get_json(silent=True) or {}
+    topic=str(data.get("topic","")).strip()[:180]
+    level=str(data.get("level","B1")).strip()[:8]
+    try: count=max(5,min(20,int(data.get("count",10))))
+    except (TypeError,ValueError): count=10
+    test_type=str(data.get("type","mixed")).strip()[:30]
+    notes=str(data.get("notes","")).strip()[:300]
+    if not topic:return fail("Test mavzusini kiriting.")
+    prompt=("Create an English language multiple-choice test. Topic: {0}. CEFR level: {1}. "
+            "Question type: {2}. Number of questions: exactly {3}. Additional teacher instructions: {4}. "
+            "Return ONLY valid JSON with keys title and questions. Each question must have question (string), options (array of exactly 4 strings), answer (integer 0-3), explanation (short string). "
+            "All questions, options and explanations must be in English. Ensure one unambiguously correct answer, plausible distractors, age-appropriate classroom content, and no duplicate questions."
+            ).format(topic,level,test_type,count,notes or "None")
+    url="https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent".format(GEMINI_MODEL)
+    try:
+        response=requests.post(url,headers={"x-goog-api-key":GEMINI_API_KEY,"Content-Type":"application/json"},
+          json={"contents":[{"parts":[{"text":prompt}]}],"generationConfig":{"temperature":0.45,"responseMimeType":"application/json","maxOutputTokens":7000}},timeout=60)
+        if response.status_code>=400:
+            logging.error("Gemini API returned HTTP %s: %s",response.status_code,response.text[:1000])
+            return fail("Gemini xizmati hozir javob bermadi (HTTP "+str(response.status_code)+"). Birozdan keyin urinib ko‘ring.",502)
+        payload=response.json()
+        text_out=payload["candidates"][0]["content"]["parts"][0]["text"].strip()
+        if text_out.startswith("```"):
+            text_out=text_out.replace("```json","",1).replace("```","").strip()
+        generated=json.loads(text_out)
+        questions=generated.get("questions",[])
+        if not isinstance(questions,list) or not 1<=len(questions)<=20:raise ValueError("Invalid question list")
+        clean=[]
+        for q in questions:
+            opts=q.get("options",[]);ans=q.get("answer")
+            if not isinstance(opts,list) or len(opts)!=4 or ans not in (0,1,2,3) or not str(q.get("question","")).strip():continue
+            clean.append({"question":str(q["question"])[:500],"options":[str(x)[:250] for x in opts],"answer":ans,"explanation":str(q.get("explanation",""))[:500]})
+        if not clean:raise ValueError("No valid questions")
+        return jsonify(test={"title":str(generated.get("title") or topic)[:120],"subject":"English","questions":clean})
+    except (requests.RequestException,KeyError,ValueError,TypeError):
+        logging.exception("Gemini test generation failed")
+        return fail("Gemini testni tayyorlay olmadi. Mavzuni o‘zgartirib qayta urinib ko‘ring.",502)
+
 @app.post("/api/invites")
 def create_invite():
     user,error=require_user()
