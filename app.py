@@ -129,6 +129,40 @@ def save_profile():
     return jsonify(user={"name":row["full_name"],"username":("@"+row["username"]) if row["username"] else "",
                          "role":row["role"],"photo_url":row["photo_url"]})
 
+
+@app.post("/api/profile/update")
+def update_profile():
+    user,error=require_user()
+    if error:return error
+    if not user:return fail("Profil topilmadi",404)
+    data=request.get_json(silent=True) or {}
+    name=str(data.get("name","")).strip()[:80]
+    bio=str(data.get("bio","")).strip()[:240]
+    level=str(data.get("level","B1 — Intermediate")).strip()[:40]
+    allowed={"A1 — Beginner","A2 — Elementary","B1 — Intermediate","B2 — Upper-Intermediate","C1 — Advanced","C2 — Proficiency"}
+    if not name:return fail("Ism va familiyani kiriting.")
+    if level not in allowed:return fail("Daraja noto‘g‘ri.")
+    c=db()
+    c.execute("UPDATE users SET full_name=?,bio=?,english_level=? WHERE id=?",(name,bio,level,user["id"]))
+    row=c.execute("SELECT full_name,username,role,photo_url,bio,english_level FROM users WHERE id=?",(user["id"],)).fetchone()
+    c.commit();c.close()
+    return jsonify(user={"name":row["full_name"],"username":("@"+row["username"]) if row["username"] else "", "role":row["role"],"photo_url":row["photo_url"],"bio":row["bio"],"level":row["english_level"]})
+
+@app.post("/api/support")
+def create_support_request():
+    user,error=require_user()
+    if error:return error
+    if not user:return fail("Profil topilmadi",404)
+    data=request.get_json(silent=True) or {}
+    category=str(data.get("category","Boshqa")).strip()[:60]
+    message=str(data.get("message","")).strip()[:1500]
+    if len(message)<8:return fail("Xabar juda qisqa.")
+    c=db()
+    c.execute("INSERT INTO support_requests(user_id,category,message,created_at) VALUES(?,?,?,?)",(user["id"],category,message,int(time.time())))
+    ticket_id=c.execute("SELECT last_insert_rowid()").fetchone()[0]
+    c.commit();c.close()
+    return jsonify(ok=True,ticket_id="EG-"+str(ticket_id).zfill(6))
+
 @app.post("/api/invites")
 def create_invite():
     user,error=require_user()
