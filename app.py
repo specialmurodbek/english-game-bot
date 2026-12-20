@@ -144,7 +144,7 @@ def manual_test():
     if not user or user["role"]!="teacher":return fail("Testni faqat ustoz yarata oladi.",403)
     data=request.get_json(silent=True) or {}
     title=str(data.get("title","")).strip()[:120]
-    subject=str(data.get("subject","English")).strip()[:50]
+    subject="English"
     visibility=data.get("visibility","private")
     questions=data.get("questions",[])
     if not title:return fail("Test nomini kiriting.")
@@ -162,6 +162,7 @@ def manual_test():
 def list_tests():
     user,error=require_user()
     if error:return error
+    if not user: return fail("Avval Telegram orqali profil yarating.", 401)
     c=db()
     rows=c.execute("""SELECT id,title,subject,visibility,created_at FROM tests
       WHERE visibility='public' OR teacher_id=? ORDER BY id DESC LIMIT 100""",(user["id"],)).fetchall()
