@@ -77,6 +77,12 @@ button.tile:hover,.rolecard:hover,.example-card:hover{transform:translateY(-2px)
 #profile .panel{padding:18px;border-radius:22px;overflow:hidden}#profile .row{gap:14px;min-width:0}#profileName,#profileHandle{overflow-wrap:anywhere}#profile .field{width:100%;min-width:0}.app{padding-bottom:calc(100px + env(safe-area-inset-bottom))}
 @media(max-width:480px){.eg-bottom-nav{width:100%;border-radius:20px 20px 0 0;min-height:72px}.eg-bottom-nav button{height:54px}.content{padding-bottom:34px}#profile .panel{padding:15px}}
 :root[data-theme="dark"] .eg-bottom-nav{background:rgba(8,13,29,.98);border-color:#26314e}
+
+/* Reliable touch navigation */
+#nav.eg-bottom-nav{display:grid!important;pointer-events:auto!important;z-index:9999!important;isolation:isolate;touch-action:manipulation}
+#nav.eg-bottom-nav button{position:relative;z-index:1;pointer-events:auto!important;touch-action:manipulation;user-select:none;-webkit-tap-highlight-color:transparent}
+#nav.eg-bottom-nav button:active{transform:scale(.96)}
+#nav.eg-bottom-nav.hidden{display:none!important}
 </style></head>
 <body><div class="app">
 <div id="nyLights" aria-hidden="true"></div><canvas id="nySnow" aria-hidden="true"></canvas><header class="top"><div class="brand"><div class="logo">EG</div> English Game</div><div class="row" style="flex:0;align-items:center"><button class="themebtn" onclick="toggleTheme()">🌙 Rejim</button><div id="avatar" class="avatar">?</div></div></header>
@@ -110,8 +116,8 @@ button.tile:hover,.rolecard:hover,.example-card:hover{transform:translateY(-2px)
 <section id="live" class="screen"><h1 class="welcome">Live Quiz</h1><p class="sub">Ustoz testni boshlaydi, o‘quvchilar jonli qatnashadi.</p><div class="panel">⚡ Jonli o‘yinlar bo‘limi keyingi bosqichda ulanadi.</div></section>
 <section id="profile" class="screen"><h1 class="welcome">Mening profilim</h1><div class="panel"><div class="row" style="align-items:center"><div id="profileAvatar" class="avatar" style="width:76px;height:76px;min-width:76px;flex:0 0 76px;border:3px solid #eef1ff">?</div><div><b id="profileName">Foydalanuvchi</b><div class="muted" id="profileHandle">@username</div></div></div><hr style="border:0;border-top:1px solid var(--line);margin:17px 0"><div id="profileRole" class="muted"></div><div class="section"><h3>Shaxsiy ma’lumotlar</h3><span class="pill">Sozlamalar</span></div><label>Ism va familiya</label><input id="editProfileName" class="field" maxlength="80"><label>Telegram username</label><input id="editProfileUsername" class="field" readonly><label>Ingliz tili darajasi</label><select id="editProfileLevel" class="field"><option>A1 — Beginner</option><option>A2 — Elementary</option><option>B1 — Intermediate</option><option>B2 — Upper-Intermediate</option><option>C1 — Advanced</option><option>C2 — Proficiency</option></select><label>Men haqimda</label><textarea id="editProfileBio" class="field" rows="3" maxlength="240" placeholder="Qisqacha ma’lumot..."></textarea><button class="primary" onclick="saveProfileSettings()">Saqlash</button><div class="section"><h3>Ilova sozlamalari</h3></div><button class="secondary" style="width:100%;margin:5px 0" onclick="toggleTheme()">🌗 Mavzuni almashtirish</button><button class="secondary" style="width:100%;margin:5px 0" onclick="show('support')">🆘 Yordam markazi</button><p class="muted" style="font-size:11px">Kirish Telegram hisobingiz orqali himoyalangan. Alohida parol talab qilinmaydi.</p></div></section><section id="support" class="screen"><div class="eyebrow">HELP CENTER</div><h1 class="welcome">Yordam markazi</h1><p class="sub">Savolingiz yoki texnik muammoingizni yuboring. Jamoa ko‘rib chiqishi uchun xabar saqlanadi.</p><div class="panel"><b>Ko‘p so‘raladigan savollar</b><div class="idea-item"><div><b>Qanday test yarataman?</b><small>Yaratish bo‘limiga kiring, qo‘lda yoki Gemini AI orqali test tuzing.</small></div></div><div class="idea-item"><div><b>O‘quvchilar qanday qo‘shiladi?</b><small>Sinflar bo‘limida taklifnoma kodi yarating va o‘quvchilarga yuboring.</small></div></div><div class="idea-item"><div><b>AI ishlamasa nima qilaman?</b><small>Internetni tekshiring va birozdan keyin qayta urinib ko‘ring. Muammo davom etsa, xabar yuboring.</small></div></div></div><div class="panel" style="margin-top:13px"><b>Support’ga xabar yuborish</b><label style="display:block;margin-top:12px">Mavzu</label><select id="supportCategory" class="field"><option>Texnik muammo</option><option>Test yaratish</option><option>Profil va hisob</option><option>Taklif va g‘oya</option><option>Boshqa</option></select><label>Xabar</label><textarea id="supportMessage" class="field" rows="4" maxlength="1500" placeholder="Muammoni batafsil yozing..."></textarea><button class="primary" onclick="sendSupport()">Xabarni yuborish</button><div id="supportResult" class="muted" style="font-size:12px;margin-top:9px"></div></div></section>
 </main><nav id="nav" class="nav hidden eg-bottom-nav" aria-label="Main menu">
-<button class="active" data-screen="gifts" aria-label="Rewards" onclick="show('gifts')"><span>♔</span><small>Sovg‘alar</small></button>
-<button data-screen="classes" aria-label="Groups" onclick="show('classes')"><span>♧</span><small>Guruhlar</small></button>
+<button type="button" class="active" data-screen="gifts" aria-label="Rewards" onclick="show('gifts')"><span>♔</span><small>Sovg‘alar</small></button>
+<button type="button" data-screen="classes" aria-label="Groups" onclick="show('classes')"><span>♧</span><small>Guruhlar</small></button>
 <button data-screen="quick" aria-label="Games" onclick="show('quick')"><span>🎮</span><small>O‘yinlar</small></button>
 <button data-screen="tests" aria-label="Tests" onclick="show('tests')"><span>▣</span><small>Testlar</small></button>
 <button data-screen="profile" aria-label="Profile" onclick="show('profile')"><span class="nav-profile-dot">◉</span><small>Profile</small></button>
@@ -147,7 +153,21 @@ function startNewYearEffects(){
 }
 try{startNewYearEffects()}catch(e){console.error('New Year effects:',e)}
 function toast(s){let t=document.createElement('div');t.className='toast';t.textContent=s;document.body.append(t);setTimeout(()=>t.remove(),2600)}
-function show(id){document.querySelectorAll('.screen').forEach(x=>x.classList.remove('active'));document.getElementById(id)?.classList.add('active');document.querySelectorAll('.nav button').forEach(x=>x.classList.toggle('active',x.dataset.screen===id||(id==='home'&&x.dataset.screen==='gifts')));}
+function show(id){
+ const target=document.getElementById(id);
+ if(!target){console.warn('Screen not found:',id);toast('Bu bo‘lim hozircha mavjud emas.');return}
+ document.querySelectorAll('.screen').forEach(x=>x.classList.remove('active'));
+ target.classList.add('active');
+ document.querySelectorAll('#nav button').forEach(x=>x.classList.toggle('active',x.dataset.screen===id||(id==='home'&&x.dataset.screen==='gifts')));
+ window.scrollTo({top:0,behavior:'smooth'});
+}
+window.show=show;
+document.addEventListener('click',function(ev){
+ const b=ev.target.closest('#nav button[data-screen]');
+ if(!b)return;
+ ev.preventDefault();
+ show(b.dataset.screen);
+},{capture:true});
 window.chooseRole=function(r){
  try{
   role=r;
