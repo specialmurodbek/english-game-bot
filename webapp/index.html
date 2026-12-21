@@ -183,9 +183,43 @@ const quickBank=[['Choose the correct form: She ___ to school every day.',['go',
 let quickSet=[],quickTimer=null,quickTime=60;
 function startQuickChallenge(){quickSet=[...quickBank].sort(()=>Math.random()-.5).slice(0,5);quickTime=60;document.getElementById('quickResult').innerHTML='';document.getElementById('quickQuestions').innerHTML=quickSet.map((q,i)=>'<div class="question-card"><b>'+(i+1)+'. '+esc(q[0])+'</b>'+q[1].map((o,j)=>'<label class="quiz-option"><input type="radio" name="quickq'+i+'" value="'+j+'"><span>'+String.fromCharCode(65+j)+'. '+esc(o)+'</span></label>').join('')+'</div>').join('');document.getElementById('quickStartBtn').textContent='Yakunlash';document.getElementById('quickStartBtn').onclick=()=>finishQuickChallenge();document.getElementById('quickClock').textContent='01:00';clearInterval(quickTimer);quickTimer=setInterval(()=>{quickTime--;document.getElementById('quickClock').textContent='00:'+String(quickTime).padStart(2,'0');if(quickTime<=0)finishQuickChallenge()},1000)}
 function finishQuickChallenge(){if(!quickSet.length)return;clearInterval(quickTimer);const score=quickSet.reduce((n,q,i)=>n+(Number(document.querySelector('input[name="quickq'+i+'"]:checked')?.value)===q[2]?1:0),0);document.getElementById('quickResult').innerHTML='<div class="panel" style="margin-top:12px"><h2>'+score+'/5 to‘g‘ri!</h2><p class="muted">'+(score>=4?'Ajoyib! Excellent work.':'Mashqni davom ettiring! Keep learning.')+'</p></div>';document.getElementById('quickStartBtn').textContent='Yana o‘ynash';document.getElementById('quickStartBtn').onclick=()=>startQuickChallenge();quickSet=[]}
-async function createInvite(){let n=document.getElementById('className').value.trim();if(!n)return toast('Sinf nomini kiriting');try{let d=await api('invites',{class_name:n});document.getElementById('inviteResult').innerHTML='<p><b>'+esc(d.class_name)+'</b> · Kod: <b>'+esc(d.code)+'</b></p><button class="secondary" onclick="navigator.clipboard.writeText(\\''+esc(d.code)+'\\');toast(\\'Nusxalandi\\')">Kodni nusxalash</button>';document.getElementById('className').value='';await loadClasses()}catch(e){toast(e.message)}}
-async function loadClasses(){try{const d=await api('classes');const list=document.getElementById('classList');if(!list)return;const a=d.classes||[];list.innerHTML=a.length?a.map(c=>'<div class="test"><div><b>'+esc(c.name)+'</b><p>'+Number(c.member_count||0)+' a’zo'+(c.invite_code?' · Kod: '+esc(c.invite_code):'')+'</p></div><button class="secondary" onclick="loadClassMembers('+Number(c.id)+',\\''+esc(c.name)+'\\')">A’zolar</button></div>').join(''):'<p class="muted">Hozircha sinf ochilmagan.</p>';const sel=document.getElementById('manualClass');if(sel){const current=sel.value;sel.innerHTML='<option value="">Barcha uchun / sinfsiz</option>'+a.map(c=>'<option value="'+Number(c.id)+'">'+esc(c.name)+'</option>').join('');sel.value=current}}catch(e){const list=document.getElementById('classList');if(list)list.textContent=e.message}}
-async function loadClassMembers(id,name){try{const d=await api('classes/'+id+'/members');document.getElementById('classMembersPanel').classList.remove('hidden');document.getElementById('membersTitle').textContent=name+' — a’zolar';document.getElementById('memberCounts').textContent='🟢 Online: '+d.online+' · ⚪ Offline: '+d.offline;document.getElementById('memberList').innerHTML=(d.members||[]).map(m=>'<div class="idea-item"><div><b>'+esc(m.full_name)+'</b><small>'+esc(m.username?'@'+m.username:'Telegram username yo‘q')+'</small></div><span class="pill">'+(m.online?'🟢 Online':'⚪ Offline')+'</span></div>').join('')||'<p class="muted">Hozircha a’zo yo‘q.</p>'}catch(e){toast(e.message)}}
+
+let egClassCache=[];
+async function createInvite(){
+ const name=document.getElementById('className').value.trim();
+ if(!name)return toast('Sinf nomini kiriting');
+ try{
+  const d=await api('invites',{class_name:name});
+  document.getElementById('inviteResult').innerHTML=`<p><b>${esc(d.class_name||name)}</b> · Kod: <b id="egInviteCode">${esc(d.code)}</b></p><button class="secondary" onclick="copyInviteCode()">Kodni nusxalash</button>`;
+  document.getElementById('className').value='';
+  await loadClasses();
+ }catch(e){toast(e.message)}
+}
+function copyInviteCode(){
+ const code=document.getElementById('egInviteCode')?.textContent||'';
+ if(!code)return;
+ if(navigator.clipboard?.writeText)navigator.clipboard.writeText(code).then(()=>toast('Kod nusxalandi')).catch(()=>toast('Kodni qo‘lda nusxalang: '+code));
+ else toast('Taklif kodi: '+code);
+}
+async function loadClasses(){
+ try{
+  const d=await api('classes');egClassCache=d.classes||[];
+  const list=document.getElementById('classList');if(!list)return;
+  list.innerHTML=egClassCache.length?egClassCache.map(c=>`<div class="test"><div><b>${esc(c.name)}</b><p>${Number(c.member_count||0)} a’zo${c.invite_code?' · Kod: '+esc(c.invite_code):''}</p></div><button class="secondary" onclick="loadClassMembers(${Number(c.id)})">A’zolar</button></div>`).join(''):'<p class="muted">Hozircha sinf ochilmagan.</p>';
+  const sel=document.getElementById('manualClass');
+  if(sel){const current=sel.value;sel.innerHTML='<option value="">Barcha uchun / sinfsiz</option>'+egClassCache.map(c=>`<option value="${Number(c.id)}">${esc(c.name)}</option>`).join('');sel.value=current}
+ }catch(e){const list=document.getElementById('classList');if(list)list.textContent='Sinflarni yuklashda xatolik: '+e.message}
+}
+async function loadClassMembers(id){
+ try{
+  const c=egClassCache.find(x=>Number(x.id)===Number(id));
+  const d=await api('classes/'+id+'/members');
+  document.getElementById('classMembersPanel').classList.remove('hidden');
+  document.getElementById('membersTitle').textContent=(c?.name||'Sinf')+' — a’zolar';
+  document.getElementById('memberCounts').textContent='🟢 Online: '+d.online+' · ⚪ Offline: '+d.offline;
+  document.getElementById('memberList').innerHTML=(d.members||[]).map(m=>`<div class="idea-item"><div><b>${esc(m.full_name)}</b><small>${esc(m.username?'@'+m.username:'Telegram username yo‘q')}</small></div><span class="pill">${m.online?'🟢 Online':'⚪ Offline'}</span></div>`).join('')||'<p class="muted">Hozircha a’zo yo‘q.</p>';
+ }catch(e){toast(e.message)}
+}
 
 (async()=>{try{let d=await api('me');if(d.user){user=d.user;role=user.role;enter() }else if(!tg?.initData){toast('Brauzer demo rejimi: testlar shu qurilmada saqlanadi')}}catch(e){if(e.message==='Profil topilmadi'){if(!tg?.initData)toast('Demo rejim: rolni tanlab boshlang')}else toast(e.message)}})();
 </script><script src="/features.js"></script></body></html>
