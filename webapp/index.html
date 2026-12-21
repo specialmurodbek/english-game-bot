@@ -147,7 +147,7 @@ function startNewYearEffects(){
 }
 try{startNewYearEffects()}catch(e){console.error('New Year effects:',e)}
 function toast(s){let t=document.createElement('div');t.className='toast';t.textContent=s;document.body.append(t);setTimeout(()=>t.remove(),2600)}
-function show(id){document.querySelectorAll('.screen').forEach(x=>x.classList.remove('active'));document.getElementById(id)?.classList.add('active');document.querySelectorAll('.nav button').forEach(x=>x.classList.toggle('active',x.dataset.screen===id));}
+function show(id){document.querySelectorAll('.screen').forEach(x=>x.classList.remove('active'));document.getElementById(id)?.classList.add('active');document.querySelectorAll('.nav button').forEach(x=>x.classList.toggle('active',x.dataset.screen===id||(id==='home'&&x.dataset.screen==='gifts')));}
 window.chooseRole=function(r){
  try{
   role=r;
