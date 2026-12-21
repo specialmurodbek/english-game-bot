@@ -47,6 +47,13 @@ def db():
     columns={r["name"] for r in c.execute("PRAGMA table_info(users)").fetchall()}
     if "bio" not in columns: c.execute("ALTER TABLE users ADD COLUMN bio TEXT NOT NULL DEFAULT ''")
     if "english_level" not in columns: c.execute("ALTER TABLE users ADD COLUMN english_level TEXT NOT NULL DEFAULT 'B1 — Intermediate'")
+    if "last_seen_at" not in columns: c.execute("ALTER TABLE users ADD COLUMN last_seen_at INTEGER NOT NULL DEFAULT 0")
+    test_columns={r["name"] for r in c.execute("PRAGMA table_info(tests)").fetchall()}
+    if "duration_minutes" not in test_columns: c.execute("ALTER TABLE tests ADD COLUMN duration_minutes INTEGER NOT NULL DEFAULT 0")
+    c.execute("""CREATE TABLE IF NOT EXISTS test_sessions(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, test_id INTEGER NOT NULL REFERENCES tests(id),
+      student_id INTEGER NOT NULL REFERENCES users(id), started_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL, submitted_at INTEGER)""")
     c.commit()
     return c
 
@@ -241,7 +248,7 @@ def create_invite():
     code="EG-"+''.join(secrets.choice(alphabet) for _ in range(6))
     c.execute("INSERT INTO invitations(class_id,code,created_at) VALUES(?,?,?)",(cid,code,int(time.time())))
     c.commit();c.close()
-    return jsonify(code=code,class_name=name)
+    return jsonify(code=code,class_name=name,class_id=cid)
 
 @app.post("/api/manual-tests")
 def manual_test():
@@ -252,6 +259,16 @@ def manual_test():
     title=str(data.get("title","")).strip()[:120]
     subject="English"
     visibility=data.get("visibility","private")
+    class_id=data.get("class_id")
+    try: duration_minutes=max(0,min(180,int(data.get("duration_minutes",0))))
+    except (TypeError,ValueError): duration_minutes=0
+    if class_id:
+        try: class_id=int(class_id)
+        except (TypeError,ValueError): return fail("Sinf tanlovi noto‘g‘ri.")
+        check=db()
+        owned=check.execute("SELECT id FROM classes WHERE id=? AND teacher_id=?",(class_id,user["id"])).fetchone()
+        check.close()
+        if not owned:return fail("Bu sinf sizga tegishli emas.",403)
     questions=data.get("questions",[])
     if not title:return fail("Test nomini kiriting.")
     if visibility not in ("public","private"):return fail("Test turi noto‘g‘ri.")
@@ -260,10 +277,10 @@ def manual_test():
         if not isinstance(q,dict) or not str(q.get("question","")).strip() or not isinstance(q.get("options"),list) or len(q["options"])!=4 or not all(str(x).strip() for x in q["options"]) or q.get("answer") not in (0,1,2,3):
             return fail("Har bir savolda savol matni, 4 ta javob va to‘g‘ri javob bo‘lishi kerak.")
     c=db()
-    c.execute("INSERT INTO tests(teacher_id,title,subject,visibility,questions,created_at) VALUES(?,?,?,?,?,?)",(user["id"],title,subject,visibility,json.dumps(questions,ensure_ascii=False),int(time.time())))
+    c.execute("INSERT INTO tests(teacher_id,class_id,title,subject,visibility,questions,created_at,duration_minutes) VALUES(?,?,?,?,?,?,?,?)",(user["id"],class_id,title,subject,visibility,json.dumps(questions,ensure_ascii=False),int(time.time()),duration_minutes))
     test_id=c.execute("SELECT last_insert_rowid()").fetchone()[0]
     c.commit();c.close()
-    return jsonify(test={"id":test_id,"title":title,"subject":subject,"visibility":visibility,"questions":questions})
+    return jsonify(test={"id":test_id,"title":title,"subject":subject,"visibility":visibility,"class_id":class_id,"duration_minutes":duration_minutes,"questions":questions})
 @app.get("/api/tests")
 def list_tests():
     user,error=require_user()
@@ -300,7 +317,7 @@ def get_test(test_id):
     try:questions=json.loads(row["questions"])
     except (TypeError,ValueError):return fail("Test savollari buzilgan.",500)
     safe=[{"question":q.get("question",""),"options":q.get("options",[])} for q in questions]
-    return jsonify(test={"id":row["id"],"title":row["title"],"subject":"English","questions":safe})
+    return jsonify(test={"id":row["id"],"title":row["title"],"subject":"English","duration_minutes":row["duration_minutes"],"questions":safe})
 
 @app.post("/api/tests/<int:test_id>/submit")
 def submit_test(test_id):
@@ -317,6 +334,10 @@ def submit_test(test_id):
     if not row:c.close();return fail("Test topilmadi yoki ruxsat yo‘q.",404)
     try:questions=json.loads(row["questions"])
     except (TypeError,ValueError):c.close();return fail("Test savollari buzilgan.",500)
+    duration=int(row["duration_minutes"] or 0)
+    session=c.execute("SELECT * FROM test_sessions WHERE test_id=? AND student_id=? AND submitted_at IS NULL ORDER BY started_at DESC LIMIT 1",(test_id,user["id"])).fetchone()
+    if duration>0 and (not session or int(time.time())>session["expires_at"]):
+        c.close();return fail("Test vaqti tugagan yoki test boshlanmagan.",410)
     if not isinstance(answers,list):c.close();return fail("Javoblar formati noto‘g‘ri.")
     answers=answers[:len(questions)]
     answers=[a if isinstance(a,int) and a in (0,1,2,3) else -1 for a in answers]
@@ -325,6 +346,7 @@ def submit_test(test_id):
     total=len(questions)
     c.execute("INSERT INTO attempts(test_id,student_id,score,total,answers,completed_at) VALUES(?,?,?,?,?,?)",
       (test_id,user["id"],score,total,json.dumps(answers),int(time.time())))
+    if session:c.execute("UPDATE test_sessions SET submitted_at=? WHERE id=?",(int(time.time()),session["id"]))
     c.commit();c.close()
     review=[]
     for i,q in enumerate(questions):
@@ -345,6 +367,75 @@ def list_attempts():
       WHERE a.student_id=? ORDER BY a.id DESC LIMIT 30""",(user["id"],)).fetchall()
     c.close()
     return jsonify(attempts=[dict(x) for x in rows])
+
+
+@app.get("/api/classes")
+def list_classes():
+    user,error=require_user()
+    if error:return error
+    c=db()
+    if user["role"]=="teacher":
+        rows=c.execute("""SELECT cl.id,cl.name,cl.created_at,
+          (SELECT COUNT(*) FROM class_members m WHERE m.class_id=cl.id) AS member_count,
+          (SELECT code FROM invitations i WHERE i.class_id=cl.id AND i.active=1 ORDER BY i.id DESC LIMIT 1) AS invite_code
+          FROM classes cl WHERE cl.teacher_id=? ORDER BY cl.id DESC""",(user["id"],)).fetchall()
+    else:
+        rows=c.execute("""SELECT cl.id,cl.name,cl.created_at,u.full_name AS teacher_name,
+          (SELECT COUNT(*) FROM class_members m WHERE m.class_id=cl.id) AS member_count
+          FROM classes cl JOIN class_members mine ON mine.class_id=cl.id
+          JOIN users u ON u.id=cl.teacher_id WHERE mine.student_id=? ORDER BY cl.id DESC""",(user["id"],)).fetchall()
+    c.close()
+    return jsonify(classes=[dict(x) for x in rows])
+
+@app.get("/api/classes/<int:class_id>/members")
+def class_members(class_id):
+    user,error=require_user()
+    if error:return error
+    c=db()
+    allowed=c.execute("""SELECT cl.id FROM classes cl WHERE cl.id=? AND
+      (cl.teacher_id=? OR EXISTS(SELECT 1 FROM class_members m WHERE m.class_id=cl.id AND m.student_id=?))""",
+      (class_id,user["id"],user["id"])).fetchone()
+    if not allowed:c.close();return fail("Sinf topilmadi yoki ruxsat yo‘q.",403)
+    now=int(time.time())
+    rows=c.execute("""SELECT u.id,u.full_name,u.username,u.photo_url,u.last_seen_at,
+      CASE WHEN u.last_seen_at>=? THEN 1 ELSE 0 END AS online
+      FROM class_members m JOIN users u ON u.id=m.student_id
+      WHERE m.class_id=? ORDER BY online DESC,u.full_name COLLATE NOCASE""",(now-120,class_id)).fetchall()
+    c.close()
+    return jsonify(members=[dict(x) for x in rows],online=sum(1 for x in rows if x["online"]),offline=sum(1 for x in rows if not x["online"]))
+
+@app.post("/api/presence")
+def update_presence():
+    user,error=require_user()
+    if error:return error
+    c=db()
+    c.execute("UPDATE users SET last_seen_at=? WHERE id=?",(int(time.time()),user["id"]))
+    c.commit();c.close()
+    return jsonify(ok=True,online=True)
+
+@app.post("/api/tests/<int:test_id>/start")
+def start_timed_test(test_id):
+    user,error=require_user()
+    if error:return error
+    c=db()
+    row=c.execute("""SELECT * FROM tests WHERE id=? AND
+      (teacher_id=? OR visibility='public' OR class_id IN
+       (SELECT class_id FROM class_members WHERE student_id=?))""",
+      (test_id,user["id"],user["id"])).fetchone()
+    if not row:c.close();return fail("Test topilmadi yoki ruxsat yo‘q.",404)
+    duration=int(row["duration_minutes"] or 0)
+    now=int(time.time())
+    old=c.execute("SELECT * FROM test_sessions WHERE test_id=? AND student_id=? AND submitted_at IS NULL ORDER BY started_at DESC LIMIT 1",(test_id,user["id"])).fetchone()
+    if old and now<=old["expires_at"]:
+        c.close()
+        return jsonify(started_at=old["started_at"],expires_at=old["expires_at"],remaining_seconds=max(0,old["expires_at"]-now),duration_minutes=duration)
+    if old and now>old["expires_at"]:
+        c.execute("UPDATE test_sessions SET submitted_at=? WHERE id=?",(now,old["id"]))
+        c.commit();c.close();return fail("Bu test uchun ajratilgan vaqt tugagan.",410)
+    expires=now+duration*60 if duration else now+86400
+    c.execute("INSERT INTO test_sessions(test_id,student_id,started_at,expires_at) VALUES(?,?,?,?)",(test_id,user["id"],now,expires))
+    c.commit();c.close()
+    return jsonify(started_at=now,expires_at=expires,remaining_seconds=duration*60 if duration else 0,duration_minutes=duration)
 
 @app.post("/hook")
 def webhook():
