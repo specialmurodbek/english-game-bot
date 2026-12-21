@@ -89,6 +89,10 @@ def fail(message, status=400):
 def index():
     return send_from_directory("webapp", "index.html")
 
+@app.get("/features.js")
+def feature_assets():
+    return send_from_directory("webapp", "features.js", mimetype="application/javascript")
+
 @app.get("/health")
 def health():
     return jsonify(status="ok", app="English Game bot", version="miniapp-mvp")
