@@ -410,11 +410,12 @@ def class_members(class_id):
 @app.post("/api/presence")
 def update_presence():
     user,error=require_user()
-    if error:return error
+    if error or not user:
+        return jsonify(ok=True,online=False,authenticated=False)
     c=db()
     c.execute("UPDATE users SET last_seen_at=? WHERE id=?",(int(time.time()),user["id"]))
     c.commit();c.close()
-    return jsonify(ok=True,online=True)
+    return jsonify(ok=True,online=True,authenticated=True)
 
 @app.post("/api/tests/<int:test_id>/start")
 def start_timed_test(test_id):
