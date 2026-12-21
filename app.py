@@ -54,6 +54,9 @@ def db():
       id INTEGER PRIMARY KEY AUTOINCREMENT, test_id INTEGER NOT NULL REFERENCES tests(id),
       student_id INTEGER NOT NULL REFERENCES users(id), started_at INTEGER NOT NULL,
       expires_at INTEGER NOT NULL, submitted_at INTEGER)""")
+    c.execute("""CREATE TABLE IF NOT EXISTS group_links(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, teacher_id INTEGER NOT NULL REFERENCES users(id),
+      chat_id INTEGER NOT NULL UNIQUE, chat_title TEXT NOT NULL DEFAULT 'Telegram group', linked_at INTEGER NOT NULL)""")
     c.commit()
     return c
 
@@ -437,6 +440,17 @@ def start_timed_test(test_id):
     c.commit();c.close()
     return jsonify(started_at=now,expires_at=expires,remaining_seconds=duration*60 if duration else 0,duration_minutes=duration)
 
+def tg_call(method, payload):
+    if not BOT_TOKEN: return {"ok":False,"description":"BOT_TOKEN missing"}
+    try:
+        r=requests.post(f"https://api.telegram.org/bot{BOT_TOKEN}/{method}",json=payload,timeout=20)
+        data=r.json()
+        if not data.get("ok"): logging.warning("Telegram %s failed: %s",method,data.get("description","unknown"))
+        return data
+    except Exception:
+        logging.exception("Telegram API call failed: %s",method)
+        return {"ok":False,"description":"Telegram API connection failed"}
+
 @app.post("/hook")
 def webhook():
     if not WEBHOOK_SECRET or request.headers.get("X-Telegram-Bot-Api-Secret-Token") != WEBHOOK_SECRET:
@@ -444,13 +458,61 @@ def webhook():
     update=request.get_json(silent=True) or {}
     msg=update.get("message") or {}
     txt=(msg.get("text") or "").strip()
-    chat=msg.get("chat",{}).get("id")
-    if chat and txt=="/start" and BOT_TOKEN and WEBAPP_URL:
-        payload={"chat_id":chat,"text":"🎓 English Game bot — AI ta’lim platformasi. Ilovani ochish uchun tugmani bosing.",
-          "reply_markup":{"inline_keyboard":[[{"text":"🚀 Ilovani ochish","web_app":{"url":WEBAPP_URL}}]]}}
-        try: requests.post(f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",json=payload,timeout=15)
-        except Exception: logging.exception("Telegram sendMessage failed")
+    chat_obj=msg.get("chat") or {}
+    chat=chat_obj.get("id")
+    sender=(msg.get("from") or {})
+    sender_id=sender.get("id")
+    chat_type=chat_obj.get("type","")
+    if not chat or not txt: return "ok"
+    if txt.startswith("/start") and chat_type=="private" and WEBAPP_URL:
+        tg_call("sendMessage",{"chat_id":chat,"text":"🎓 English Game bot — AI ta’lim platformasi. Ilovani ochish uchun tugmani bosing.","reply_markup":{"inline_keyboard":[[{"text":"🚀 Ilovani ochish","web_app":{"url":WEBAPP_URL}}]]}})
+        return "ok"
+    command=txt.split()[0].split("@")[0].lower()
+    if command=="/eg_help":
+        tg_call("sendMessage",{"chat_id":chat,"text":"🎓 English Game guruh buyruqlari:\\n/eg_setgroup — guruhni ustoz profilingizga bog‘lash\\n/eg_test ID — vaqtli test yuborish\\n/eg_help — yordam"})
+        return "ok"
+    if command=="/eg_setgroup":
+        if chat_type not in ("group","supergroup"):
+            tg_call("sendMessage",{"chat_id":chat,"text":"Bu buyruqni Telegram guruhining ichida yuboring."})
+            return "ok"
+        c=db()
+        teacher=c.execute("SELECT id,role FROM users WHERE telegram_id=?",(sender_id,)).fetchone()
+        if not teacher or teacher["role"]!="teacher":
+            c.close(); tg_call("sendMessage",{"chat_id":chat,"text":"Avval Mini App’da ustoz profilini yarating, so‘ng qayta urinib ko‘ring."}); return "ok"
+        title=str(chat_obj.get("title") or "Telegram group")[:120]
+        c.execute("INSERT INTO group_links(teacher_id,chat_id,chat_title,linked_at) VALUES(?,?,?,?) ON CONFLICT(chat_id) DO UPDATE SET teacher_id=excluded.teacher_id,chat_title=excluded.chat_title,linked_at=excluded.linked_at",(teacher["id"],chat,title,int(time.time())))
+        c.commit(); c.close()
+        tg_call("sendMessage",{"chat_id":chat,"text":"✅ Guruh ustoz profilingizga bog‘landi! Test yuborish uchun /eg_test TEST_ID buyrug‘idan foydalaning. /eg_help"}); return "ok"
+    if command=="/eg_test":
+        if chat_type not in ("group","supergroup"):
+            tg_call("sendMessage",{"chat_id":chat,"text":"Vaqtli testni guruh ichida boshlang."}); return "ok"
+        parts=txt.split()
+        if len(parts)<2 or not parts[1].isdigit():
+            tg_call("sendMessage",{"chat_id":chat,"text":"Foydalanish: /eg_test TEST_ID"}); return "ok"
+        c=db()
+        teacher=c.execute("SELECT id,role FROM users WHERE telegram_id=?",(sender_id,)).fetchone()
+        link=c.execute("SELECT teacher_id FROM group_links WHERE chat_id=?",(chat,)).fetchone()
+        if not teacher or teacher["role"]!="teacher" or not link or link["teacher_id"]!=teacher["id"]:
+            c.close(); tg_call("sendMessage",{"chat_id":chat,"text":"⛔ Guruh sizning ustoz profilingizga bog‘lanmagan yoki buyruqni boshqa odam yubordi. Avval /eg_setgroup yuboring."}); return "ok"
+        test=c.execute("SELECT id,title,questions,duration_minutes FROM tests WHERE id=? AND teacher_id=?",(int(parts[1]),teacher["id"])).fetchone(); c.close()
+        if not test:
+            tg_call("sendMessage",{"chat_id":chat,"text":"Test topilmadi. Test ID raqamini tekshiring."}); return "ok"
+        try: questions=json.loads(test["questions"])
+        except Exception: questions=[]
+        if not questions:
+            tg_call("sendMessage",{"chat_id":chat,"text":"Test savollari topilmadi."}); return "ok"
+        duration=int(test["duration_minutes"] or 0)
+        if duration<=0:
+            tg_call("sendMessage",{"chat_id":chat,"text":"Guruh testi uchun test yaratishda 5 yoki 10 daqiqa vaqt belgilang."}); return "ok"
+        seconds=min(600,max(30,duration*60))
+        tg_call("sendMessage",{"chat_id":chat,"text":"🚀 ENGLISH GAME — GROUP QUIZ\\n📝 "+test["title"]+"\\n❓ Savollar: "+str(len(questions))+"\\n⏳ Vaqt: "+str(max(1,seconds//60))+" daqiqa\\n\\nHar bir savol Telegram Quiz shaklida yuboriladi va vaqt tugaganda yopiladi."})
+        sent=0
+        for index,q in enumerate(questions,1):
+            options=q.get("options",[]); answer=q.get("answer")
+            if len(options)!=4 or answer not in (0,1,2,3): continue
+            result=tg_call("sendPoll",{"chat_id":chat,"question":str(index)+"/"+str(len(questions))+" · "+str(q.get("question",""))[:280],"options":[{"text":str(x)[:100]} for x in options],"type":"quiz","correct_option_id":answer,"is_anonymous":False,"open_period":seconds})
+            if result.get("ok"): sent+=1
+        tg_call("sendMessage",{"chat_id":chat,"text":"✅ "+str(sent)+" ta savol yuborildi. Telegram natijalarni har bir savol bo‘yicha ko‘rsatadi."}); return "ok"
     return "ok"
-
 if __name__=="__main__":
     app.run(host="0.0.0.0",port=int(os.getenv("PORT","10000")))
