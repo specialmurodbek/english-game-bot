@@ -13,9 +13,10 @@ WEBAPP_URL = os.getenv("WEBAPP_URL", "")
 DB_PATH = os.getenv("DB_PATH", "english_game.db")
 
 def db():
-    c = sqlite3.connect(DB_PATH)
+    c = sqlite3.connect(DB_PATH, timeout=20)
     c.row_factory = sqlite3.Row
     c.execute("PRAGMA foreign_keys=ON")
+    c.execute("PRAGMA busy_timeout=15000")
     c.executescript("""
     CREATE TABLE IF NOT EXISTS users(
       id INTEGER PRIMARY KEY AUTOINCREMENT, telegram_id INTEGER UNIQUE NOT NULL,
@@ -186,12 +187,20 @@ def ai_generate():
     url="https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent".format(GEMINI_MODEL)
     try:
         response=requests.post(url,headers={"x-goog-api-key":GEMINI_API_KEY,"Content-Type":"application/json"},
-          json={"contents":[{"parts":[{"text":prompt}]}],"generationConfig":{"temperature":0.45,"responseMimeType":"application/json","maxOutputTokens":7000}},timeout=60)
+          json={"contents":[{"parts":[{"text":prompt}]}],"generationConfig":{"temperature":0.45,"responseMimeType":"application/json","maxOutputTokens":7000}},timeout=(8,70))
         if response.status_code>=400:
-            logging.error("Gemini API returned HTTP %s: %s",response.status_code,response.text[:1000])
-            return fail("Gemini xizmati hozir javob bermadi (HTTP "+str(response.status_code)+"). Birozdan keyin urinib ko‘ring.",502)
+            logging.error("Gemini API returned HTTP %s",response.status_code)
+            if response.status_code==429:
+                return fail("Gemini so‘rovlar limiti vaqtincha tugadi. Biroz kutib qayta urinib ko‘ring.",503)
+            if response.status_code in (401,403):
+                return fail("Gemini API kalitini Google AI Studio’da tekshirish kerak.",503)
+            return fail("Gemini xizmati vaqtincha javob bermadi. Keyinroq qayta urinib ko‘ring.",503)
         payload=response.json()
-        text_out=payload["candidates"][0]["content"]["parts"][0]["text"].strip()
+        candidates=payload.get("candidates") or []
+        if not candidates or not candidates[0].get("content",{}).get("parts"):
+            logging.warning("Gemini returned no text candidate; finishReason=%s", (candidates[0].get("finishReason") if candidates else "no_candidates"))
+            return fail("Gemini savollarni tayyorlay olmadi. Mavzu yoki savollar sonini o‘zgartirib ko‘ring.",503)
+        text_out=candidates[0]["content"]["parts"][0]["text"].strip()
         if text_out.startswith("```"):
             text_out=text_out.replace("```json","",1).replace("```","").strip()
         generated=json.loads(text_out)
@@ -204,9 +213,15 @@ def ai_generate():
             clean.append({"question":str(q["question"])[:500],"options":[str(x)[:250] for x in opts],"answer":ans,"explanation":str(q.get("explanation",""))[:500]})
         if not clean:raise ValueError("No valid questions")
         return jsonify(test={"title":str(generated.get("title") or topic)[:120],"subject":"English","questions":clean})
-    except (requests.RequestException,KeyError,ValueError,TypeError):
-        logging.exception("Gemini test generation failed")
-        return fail("Gemini testni tayyorlay olmadi. Mavzuni o‘zgartirib qayta urinib ko‘ring.",502)
+    except requests.Timeout:
+        logging.warning("Gemini request timed out")
+        return fail("Gemini javobi uzoq kutildi. Savollar sonini kamaytirib qayta urinib ko‘ring.",504)
+    except requests.RequestException:
+        logging.exception("Gemini network request failed")
+        return fail("Gemini serveriga ulanib bo‘lmadi. Birozdan keyin qayta urinib ko‘ring.",503)
+    except (KeyError,ValueError,TypeError):
+        logging.exception("Gemini response parsing failed")
+        return fail("Gemini javobi noto‘g‘ri formatda keldi. Qayta urinib ko‘ring.",503)
 
 @app.post("/api/invites")
 def create_invite():
@@ -249,12 +264,83 @@ def manual_test():
 def list_tests():
     user,error=require_user()
     if error:return error
-    if not user: return fail("Avval Telegram orqali profil yarating.", 401)
+    if not user:return fail("Avval Telegram orqali profil yarating.",401)
     c=db()
-    rows=c.execute("""SELECT id,title,subject,visibility,created_at FROM tests
-      WHERE visibility='public' OR teacher_id=? ORDER BY id DESC LIMIT 100""",(user["id"],)).fetchall()
+    rows=c.execute("""SELECT t.id,t.title,t.subject,t.visibility,t.created_at,
+      (SELECT COUNT(*) FROM class_members m WHERE m.class_id=t.class_id) AS students
+      FROM tests t WHERE t.visibility='public' OR t.teacher_id=? OR
+      t.class_id IN (SELECT class_id FROM class_members WHERE student_id=?)
+      ORDER BY t.id DESC LIMIT 100""",(user["id"],user["id"])).fetchall()
+    out=[]
+    for row in rows:
+        item=dict(row)
+        qrow=c.execute("SELECT questions FROM tests WHERE id=?",(row["id"],)).fetchone()
+        try:item["question_count"]=len(json.loads(qrow["questions"]))
+        except Exception:item["question_count"]=0
+        out.append(item)
     c.close()
-    return jsonify(tests=[dict(r) for r in rows])
+    return jsonify(tests=out)
+
+@app.get("/api/tests/<int:test_id>")
+def get_test(test_id):
+    user,error=require_user()
+    if error:return error
+    if not user:return fail("Profil topilmadi",404)
+    c=db()
+    row=c.execute("""SELECT * FROM tests WHERE id=? AND
+      (teacher_id=? OR visibility='public' OR class_id IN
+       (SELECT class_id FROM class_members WHERE student_id=?))""",
+      (test_id,user["id"],user["id"])).fetchone()
+    c.close()
+    if not row:return fail("Test topilmadi yoki sizga ruxsat berilmagan.",404)
+    try:questions=json.loads(row["questions"])
+    except (TypeError,ValueError):return fail("Test savollari buzilgan.",500)
+    safe=[{"question":q.get("question",""),"options":q.get("options",[])} for q in questions]
+    return jsonify(test={"id":row["id"],"title":row["title"],"subject":"English","questions":safe})
+
+@app.post("/api/tests/<int:test_id>/submit")
+def submit_test(test_id):
+    user,error=require_user()
+    if error:return error
+    if not user:return fail("Profil topilmadi",404)
+    data=request.get_json(silent=True) or {}
+    answers=data.get("answers",[])
+    c=db()
+    row=c.execute("""SELECT * FROM tests WHERE id=? AND
+      (teacher_id=? OR visibility='public' OR class_id IN
+       (SELECT class_id FROM class_members WHERE student_id=?))""",
+      (test_id,user["id"],user["id"])).fetchone()
+    if not row:c.close();return fail("Test topilmadi yoki ruxsat yo‘q.",404)
+    try:questions=json.loads(row["questions"])
+    except (TypeError,ValueError):c.close();return fail("Test savollari buzilgan.",500)
+    if not isinstance(answers,list):c.close();return fail("Javoblar formati noto‘g‘ri.")
+    answers=answers[:len(questions)]
+    answers=[a if isinstance(a,int) and a in (0,1,2,3) else -1 for a in answers]
+    answers += [-1]*(len(questions)-len(answers))
+    score=sum(1 for i,q in enumerate(questions) if answers[i]==q.get("answer"))
+    total=len(questions)
+    c.execute("INSERT INTO attempts(test_id,student_id,score,total,answers,completed_at) VALUES(?,?,?,?,?,?)",
+      (test_id,user["id"],score,total,json.dumps(answers),int(time.time())))
+    c.commit();c.close()
+    review=[]
+    for i,q in enumerate(questions):
+        opts=q.get("options",[])
+        review.append({"question":q.get("question",""),"selected":answers[i],
+          "correct":q.get("answer"),"correct_text":opts[q.get("answer",0)] if len(opts)>q.get("answer",0) else "",
+          "explanation":q.get("explanation",""),"is_correct":answers[i]==q.get("answer")})
+    return jsonify(result={"score":score,"total":total,"percent":round(score*100/total) if total else 0,"review":review})
+
+@app.get("/api/attempts")
+def list_attempts():
+    user,error=require_user()
+    if error:return error
+    if not user:return fail("Profil topilmadi",404)
+    c=db()
+    rows=c.execute("""SELECT a.id,a.score,a.total,a.completed_at,t.title
+      FROM attempts a JOIN tests t ON t.id=a.test_id
+      WHERE a.student_id=? ORDER BY a.id DESC LIMIT 30""",(user["id"],)).fetchall()
+    c.close()
+    return jsonify(attempts=[dict(x) for x in rows])
 
 @app.post("/hook")
 def webhook():
