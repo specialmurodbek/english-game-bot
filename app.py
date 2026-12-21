@@ -290,7 +290,7 @@ def list_tests():
     if error:return error
     if not user:return fail("Avval Telegram orqali profil yarating.",401)
     c=db()
-    rows=c.execute("""SELECT t.id,t.title,t.subject,t.visibility,t.created_at,
+    rows=c.execute("""SELECT t.id,t.title,t.subject,t.visibility,t.created_at,t.duration_minutes,
       (SELECT COUNT(*) FROM class_members m WHERE m.class_id=t.class_id) AS students
       FROM tests t WHERE t.visibility='public' OR t.teacher_id=? OR
       t.class_id IN (SELECT class_id FROM class_members WHERE student_id=?)
