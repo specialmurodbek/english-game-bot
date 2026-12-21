@@ -152,7 +152,10 @@ async function api(path,body){
   if(path==='profile'){const u={name:body.name,username:body.username?'@'+body.username.replace(/^@/,''):'',role:body.role,photo_url:''};localStorage.setItem('eg-demo-user',JSON.stringify(u));return {user:u}}
   if(path==='me'){if(savedUser)return {user:savedUser};throw new Error('Profil topilmadi')}
   if(path==='manual-tests'){const t={id:Date.now(),title:body.title,subject:'English',visibility:body.visibility,questions:body.questions};savedTests.unshift(t);localStorage.setItem('eg-demo-tests',JSON.stringify(savedTests));return {test:t}}
-  if(path==='tests')return {tests:savedTests};
+  if(path==='tests')return {tests:savedTests.map(t=>({...t,question_count:(t.questions||[]).length}))};
+  if(path==='attempts'){let a=[];try{a=JSON.parse(localStorage.getItem('eg-demo-attempts')||'[]')}catch(e){}return {attempts:a}}
+  if(path.startsWith('tests/')&&path.endsWith('/submit')){const id=Number(path.split('/')[1]),t=savedTests.find(x=>Number(x.id)===id);if(!t)throw new Error('Test topilmadi');const answers=body.answers||[],review=t.questions.map((q,i)=>({question:q.question,selected:answers[i]??-1,correct:q.answer,correct_text:q.options[q.answer],explanation:q.explanation||'',is_correct:Number(answers[i])===q.answer}));const score=review.filter(x=>x.is_correct).length,result={score,total:review.length,percent:Math.round(score*100/review.length),review};let a=[];try{a=JSON.parse(localStorage.getItem('eg-demo-attempts')||'[]')}catch(e){}a.unshift({id:Date.now(),title:t.title,score,total:review.length,completed_at:Math.floor(Date.now()/1000)});localStorage.setItem('eg-demo-attempts',JSON.stringify(a.slice(0,30)));return {result}}
+  if(path.startsWith('tests/')){const id=Number(path.split('/')[1]),t=savedTests.find(x=>Number(x.id)===id);if(!t)throw new Error('Test topilmadi');return {test:t}}
   if(path==='invites')return {code:'EG-DEMO',class_name:body.class_name};
   if(path==='ai-generate')throw new Error('Gemini AI test yaratish uchun botni Telegram ichida oching.');
   if(path==='profile/update'){const u={...savedUser,name:body.name,level:body.level,bio:body.bio};localStorage.setItem('eg-demo-user',JSON.stringify(u));return {user:u}}
